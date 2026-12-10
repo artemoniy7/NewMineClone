@@ -51,6 +51,10 @@ public:
     int drawOverlay(const Frustum& frustum) const;
     int drawOverlay() const;
 
+    // Depth-only pass for the shadow map (base faces only, no overlays).
+    int drawShadow(const Frustum& lightFrustum) const;
+    int drawShadow() const;
+
     // Textures used to pick atlas layers while meshing chunks.
     void setBlockLibrary(const BlockLibrary* library) { blockLibrary_ = library; }
 
@@ -546,6 +550,27 @@ inline int World::drawOverlay() const {
     int drawn = 0;
     for (const auto& entry : meshes_) {
         entry.second.overlay.draw();
+        ++drawn;
+    }
+    return drawn;
+}
+
+inline int World::drawShadow(const Frustum& lightFrustum) const {
+    int drawn = 0;
+    for (const auto& entry : meshes_) {
+        if (!lightFrustum.intersects(entry.second.bounds)) {
+            continue;
+        }
+        entry.second.mesh.draw();
+        ++drawn;
+    }
+    return drawn;
+}
+
+inline int World::drawShadow() const {
+    int drawn = 0;
+    for (const auto& entry : meshes_) {
+        entry.second.mesh.draw();
         ++drawn;
     }
     return drawn;

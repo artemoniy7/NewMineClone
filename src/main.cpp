@@ -19,6 +19,7 @@
 #include "math.hpp"
 #include "mesh.hpp"
 #include "shader.hpp"
+#include "shadow_map.hpp"
 #include "starfield.hpp"
 #include "texture.hpp"
 #include "window.hpp"
@@ -44,6 +45,10 @@ constexpr int kStarCount = 900;
 constexpr float kSunHalfSize = 16.0f;
 constexpr float kMoonHalfSize = 16.0f;
 
+// Shadow volume: orthographic box around the player and the light's distance.
+constexpr float kShadowRange = 96.0f;
+constexpr float kShadowLightDistance = 220.0f;
+
 // The fog has to hide the streaming window edge, which is always at least
 // kViewRadius * chunk size away from the camera, and it should not swallow the
 // whole loaded radius: near the edge it fades into the sky colour.
@@ -65,12 +70,14 @@ uniform mat4 uView;
 
 out vec3 vNormal;
 out vec3 vUvLayer;
+out vec3 vWorldPos;
 out float vViewDepth;
 
 void main() {
     gl_Position = uMvp * vec4(aPosition, 1.0);
     vNormal = aNormal;
     vUvLayer = aUvLayer;
+    vWorldPos = aPosition;
     vViewDepth = length((uView * vec4(aPosition, 1.0)).xyz);
 }
 )";
@@ -79,24 +86,48 @@ const char* kBlockFragmentSource = R"(
 #version 330 core
 in vec3 vNormal;
 in vec3 vUvLayer;
+in vec3 vWorldPos;
 in float vViewDepth;
 
 uniform sampler2DArray uBlockTextures;
+uniform sampler2D uShadowMap;
 uniform vec3 uLayerTint[32];
+uniform mat4 uLightVp;
 uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uAmbientColor;
+uniform vec2 uShadowTexel;
 uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform float uFogEnd;
-uniform float uAmbient;
-uniform float uDiffuse;
 
 out vec4 FragColor;
 
+// 3x3 PCF with manual comparison against the raw depth map.
+float shadowFactor(vec3 worldPos, vec3 normal) {
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.08, 1.0);
+    vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = 0.0012;
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float depth = texture(uShadowMap, proj.xy + vec2(x, y) * uShadowTexel).r;
+            lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
+        }
+    }
+    return lit / 9.0;
+}
+
 void main() {
     vec4 texel = texture(uBlockTextures, vUvLayer);
-    vec3 texelRgb = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)];
-    float diffuse = max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
-    vec3 color = texelRgb * (uAmbient + uDiffuse * diffuse);
+    vec3 normal = normalize(vNormal);
+    float diffuse = max(dot(normal, normalize(uLightDir)), 0.0);
+    float shadow = shadowFactor(vWorldPos, normal);
+    vec3 lighting = uAmbientColor + uLightColor * (diffuse * shadow);
+    vec3 color = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)] * lighting;
     float fog = clamp((vViewDepth - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
     FragColor = vec4(mix(color, uFogColor, fog), texel.a);
 }
@@ -107,29 +138,70 @@ const char* kBlockOverlayFragmentSource = R"(
 #version 330 core
 in vec3 vNormal;
 in vec3 vUvLayer;
+in vec3 vWorldPos;
 in float vViewDepth;
 
 uniform sampler2DArray uBlockTextures;
+uniform sampler2D uShadowMap;
 uniform vec3 uLayerTint[32];
+uniform mat4 uLightVp;
 uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uAmbientColor;
+uniform vec2 uShadowTexel;
 uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform float uFogEnd;
-uniform float uAmbient;
-uniform float uDiffuse;
 
 out vec4 FragColor;
+
+float shadowFactor(vec3 worldPos, vec3 normal) {
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.08, 1.0);
+    vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = 0.0012;
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float depth = texture(uShadowMap, proj.xy + vec2(x, y) * uShadowTexel).r;
+            lit += (proj.z - bias <= depth) ? 1.0 : 0.0;
+        }
+    }
+    return lit / 9.0;
+}
 
 void main() {
     vec4 texel = texture(uBlockTextures, vUvLayer);
     if (texel.a <= 0.0) {
         discard;
     }
-    vec3 texelRgb = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)];
-    float diffuse = max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
-    vec3 color = texelRgb * (uAmbient + uDiffuse * diffuse);
+    vec3 normal = normalize(vNormal);
+    float diffuse = max(dot(normal, normalize(uLightDir)), 0.0);
+    float shadow = shadowFactor(vWorldPos, normal);
+    vec3 lighting = uAmbientColor + uLightColor * (diffuse * shadow);
+    vec3 color = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)] * lighting;
     float fog = clamp((vViewDepth - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
     FragColor = vec4(mix(color, uFogColor, fog), texel.a * (1.0 - fog));
+}
+)";
+
+// Depth-only pass from the light's point of view (shadow map).
+const char* kDepthVertexSource = R"(
+#version 330 core
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uMvp;
+
+void main() {
+    gl_Position = uMvp * vec4(aPosition, 1.0);
+}
+)";
+
+const char* kDepthFragmentSource = R"(
+#version 330 core
+void main() {
 }
 )";
 
@@ -276,6 +348,7 @@ int main(int argc, char** argv) {
     bool noCull = false;
     bool bench = false;
     bool textureTest = false;
+    bool noShadow = false;
     float initialDayFraction = 0.15f;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
@@ -285,6 +358,8 @@ int main(int argc, char** argv) {
             streamTest = true;
         } else if (argument == "--no-cull") {
             noCull = true;
+        } else if (argument == "--no-shadow") {
+            noShadow = true;
         } else if (argument == "--bench") {
             bench = true;
         } else if (argument == "--texture-test") {
@@ -352,6 +427,8 @@ int main(int argc, char** argv) {
         const mc::Mesh skyQuad = mc::makeUnitQuadMesh();
         const mc::ShaderProgram starShader(kStarVertexSource, kStarFragmentSource);
         const mc::Mesh starField = mc::makeStarFieldMesh(kStarCount);
+        const mc::ShadowMap shadowMap;
+        const mc::ShaderProgram depthShader(kDepthVertexSource, kDepthFragmentSource);
 
         // Block registry + texture atlas: reads every texture the registry uses.
         const mc::BlockLibrary blockLibrary("assets/textures/blocks");
@@ -637,39 +714,102 @@ int main(int argc, char** argv) {
             // Frustum culling: chunks outside the camera view are not drawn.
             const mc::Mat4 viewProjection = projection * view;
             const mc::Frustum frustum(viewProjection);
-            const mc::Vec3 lightDirection(0.4f, 1.0f, 0.6f);
-            // Ambient/diffuse shrink at night: moonlight is much dimmer.
-            const float ambient = 0.12f + 0.33f * dayFactor;
-            const float diffuseLight = 0.20f + 0.55f * dayFactor;
+
+            // --- Lighting: the sun by day, the moon by night. ---
+            const bool sunUp = sunDirection.y > -0.05f;
+            const mc::Vec3 lightDir = sunUp ? sunDirection : -sunDirection;
+            mc::Vec3 lightColor;
+            if (sunUp) {
+                const float warmth = mc::clampf(1.0f - lightDir.y * 2.0f, 0.0f, 1.0f);
+                lightColor = mc::Vec3(1.0f, 0.72f, 0.48f) * warmth +
+                             mc::Vec3(1.0f, 1.0f, 0.96f) * (1.0f - warmth);
+                lightColor =
+                    lightColor * (0.85f * mc::clampf((lightDir.y + 0.05f) / 0.3f, 0.0f, 1.0f));
+            } else {
+                lightColor = mc::Vec3(0.45f, 0.55f, 0.85f) * (0.30f * nightFactor);
+            }
+            const mc::Vec3 ambientColor = mc::Vec3(0.05f, 0.06f, 0.10f) +
+                                          (mc::Vec3(0.24f, 0.26f, 0.30f) -
+                                           mc::Vec3(0.05f, 0.06f, 0.10f)) *
+                                              dayFactor;
+
+            // Orthographic shadow camera centred on the player.
+            const mc::Vec3 shadowCenter = camera.position();
+            const mc::Vec3 shadowEye = shadowCenter + lightDir * kShadowLightDistance;
+            const mc::Vec3 shadowUp = std::abs(lightDir.y) > 0.99f
+                                          ? mc::Vec3(1.0f, 0.0f, 0.0f)
+                                          : mc::Vec3(0.0f, 1.0f, 0.0f);
+            const mc::Mat4 lightView = mc::Mat4::lookAt(shadowEye, shadowCenter, shadowUp);
+            const mc::Mat4 lightProjection = mc::Mat4::orthographic(
+                -kShadowRange, kShadowRange, -kShadowRange, kShadowRange, 1.0f,
+                2.0f * kShadowLightDistance);
+            const mc::Mat4 lightVp = lightProjection * lightView;
+
+            // Debug switch for A/B checks: a light matrix that puts every point
+            // outside the shadow volume, so the shader always reports "lit".
+            mc::Mat4 shadowDisabled;
+            shadowDisabled.m[12] = 0.5f;
+            shadowDisabled.m[13] = 0.5f;
+            shadowDisabled.m[14] = 2.0f;
+            shadowDisabled.m[15] = 1.0f;
+            const mc::Mat4& shadingLightVp = noShadow ? shadowDisabled : lightVp;
+
+            // Shadow pass: depth only. Front faces are culled so the light sees
+            // the far side of the closed voxel terrain, which kills most acne.
+            if (!noShadow) {
+                shadowMap.begin();
+                depthShader.use();
+                depthShader.setMat4("uMvp", lightVp);
+                glCullFace(GL_FRONT);
+                if (noCull) {
+                    world.drawShadow();
+                } else {
+                    const mc::Frustum lightFrustum(lightVp);
+                    world.drawShadow(lightFrustum);
+                }
+                glCullFace(GL_BACK);
+                shadowMap.end();
+                glViewport(0, 0, width, height);
+            }
 
             blockLibrary.bind(0);
+            shadowMap.bind(1);
+            // Debug switch for A/B checks: a light matrix that puts every point
+            // outside the shadow volume, so the shader always reports "lit".
             blockShader.use();
             blockShader.setInt("uBlockTextures", 0);
+            blockShader.setInt("uShadowMap", 1);
             blockShader.setVec3Array("uLayerTint", blockLibrary.layerTints().data(),
                                      blockLibrary.layerCount());
             blockShader.setMat4("uView", view);
             blockShader.setMat4("uMvp", viewProjection);
-            blockShader.setVec3("uLightDir", lightDirection);
+            blockShader.setMat4("uLightVp", shadingLightVp);
+            blockShader.setVec3("uLightDir", lightDir);
+            blockShader.setVec3("uLightColor", lightColor);
+            blockShader.setVec3("uAmbientColor", ambientColor);
+            const float shadowTexel = 1.0f / static_cast<float>(mc::ShadowMap::kSize);
+            blockShader.setVec2("uShadowTexel", shadowTexel, shadowTexel);
             blockShader.setVec3("uFogColor", skyColor);
             blockShader.setFloat("uFogStart", kFogStart);
             blockShader.setFloat("uFogEnd", kFogEnd);
-            blockShader.setFloat("uAmbient", ambient);
-            blockShader.setFloat("uDiffuse", diffuseLight);
             const int drawnChunks = noCull ? world.draw() : world.draw(frustum);
 
             // Second pass: alpha-blended overlays (grass fringe over dirt sides).
             blockOverlayShader.use();
             blockOverlayShader.setInt("uBlockTextures", 0);
+            blockOverlayShader.setInt("uShadowMap", 1);
             blockOverlayShader.setVec3Array("uLayerTint", blockLibrary.layerTints().data(),
                                             blockLibrary.layerCount());
             blockOverlayShader.setMat4("uView", view);
             blockOverlayShader.setMat4("uMvp", viewProjection);
-            blockOverlayShader.setVec3("uLightDir", lightDirection);
+            blockOverlayShader.setMat4("uLightVp", shadingLightVp);
+            blockOverlayShader.setVec3("uLightDir", lightDir);
+            blockOverlayShader.setVec3("uLightColor", lightColor);
+            blockOverlayShader.setVec3("uAmbientColor", ambientColor);
+            blockOverlayShader.setVec2("uShadowTexel", shadowTexel, shadowTexel);
             blockOverlayShader.setVec3("uFogColor", skyColor);
             blockOverlayShader.setFloat("uFogStart", kFogStart);
             blockOverlayShader.setFloat("uFogEnd", kFogEnd);
-            blockOverlayShader.setFloat("uAmbient", ambient);
-            blockOverlayShader.setFloat("uDiffuse", diffuseLight);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthFunc(GL_LEQUAL);

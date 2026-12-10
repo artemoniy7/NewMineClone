@@ -98,13 +98,9 @@ public:
     }
 
 private:
-    GLint uniformLocation(const char* name) const {
-        const GLint location = glGetUniformLocation(program_, name);
-        if (location < 0) {
-            throw std::runtime_error(std::string("uniform not found: ") + name);
-        }
-        return location;
-    }
+    // A -1 location is legal: the driver may optimize an unused uniform away,
+    // and glUniform* with -1 is a no-op by the spec.
+    GLint uniformLocation(const char* name) const { return glGetUniformLocation(program_, name); }
 
     GLuint program_ = 0;
 };
