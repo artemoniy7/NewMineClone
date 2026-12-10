@@ -741,10 +741,20 @@ int main(int argc, char** argv) {
             // Orthographic shadow camera centred on the player, snapped to whole
             // shadow texels in light space: the depth grid then stays fixed in
             // the world instead of sliding under the camera (no trembling).
-            const mc::Vec3 shadowUp = std::abs(lightDir.y) > 0.99f
-                                          ? mc::Vec3(1.0f, 0.0f, 0.0f)
-                                          : mc::Vec3(0.0f, 1.0f, 0.0f);
-            const mc::Vec3 lightForward = -lightDir; // eye -> centre
+            // The light direction changes continuously with the day cycle. Quantize
+            // only the shadow-camera orientation (not the lighting direction), so
+            // sub-texel angular changes cannot make the entire shadow grid shimmer.
+            constexpr float kShadowDirectionSteps = 4096.0f;
+            const mc::Vec3 shadowLightDir = mc::normalize(mc::Vec3(
+                std::round(lightDir.x * kShadowDirectionSteps) / kShadowDirectionSteps,
+                std::round(lightDir.y * kShadowDirectionSteps) / kShadowDirectionSteps,
+                std::round(lightDir.z * kShadowDirectionSteps) / kShadowDirectionSteps));
+
+            // The sun path is in the XY plane, so world Z is a stable up axis.
+            // Switching between world Y and X near a vertical light direction
+            // caused a sudden 90-degree roll of the shadow camera.
+            const mc::Vec3 shadowUp(0.0f, 0.0f, 1.0f);
+            const mc::Vec3 lightForward = -shadowLightDir; // eye -> centre
             const mc::Vec3 lightRight = mc::normalize(mc::cross(lightForward, shadowUp));
             const mc::Vec3 lightUp = mc::cross(lightRight, lightForward);
             const float texelWorld =
