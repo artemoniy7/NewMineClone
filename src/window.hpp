@@ -63,6 +63,7 @@ private:
     bool shouldClose_ = false;
     bool leftClickPending_ = false;
     bool rightClickPending_ = false;
+    bool recenterMouse_ = true;
 };
 
 // 1x1 fully transparent cursor: hides the pointer while it is grabbed.
@@ -223,6 +224,7 @@ inline bool Window::processEvents() {
             case ConfigureNotify:
                 width_ = event.xconfigure.width;
                 height_ = event.xconfigure.height;
+                recenterMouse_ = true;
                 break;
             case DestroyNotify:
                 shouldClose_ = true;
@@ -271,9 +273,27 @@ inline void Window::mouseDelta(double& deltaX, double& deltaY) {
         deltaY = 0.0;
         return;
     }
-    deltaX = static_cast<double>(windowX - centerX);
-    deltaY = static_cast<double>(windowY - centerY);
-    if (deltaX != 0.0 || deltaY != 0.0) {
+
+    const int offsetX = windowX - centerX;
+    const int offsetY = windowY - centerY;
+
+    // At startup and after a resize the pointer has to settle at the centre:
+    // warping is asynchronous, and until it does the samples must not turn the
+    // camera, otherwise the first frames silently rotate the view.
+    if (recenterMouse_) {
+        if (offsetX == 0 && offsetY == 0) {
+            recenterMouse_ = false;
+        } else {
+            XWarpPointer(display_, None, xwindow_, 0, 0, 0, 0, centerX, centerY);
+        }
+        deltaX = 0.0;
+        deltaY = 0.0;
+        return;
+    }
+
+    deltaX = static_cast<double>(offsetX);
+    deltaY = static_cast<double>(offsetY);
+    if (offsetX != 0 || offsetY != 0) {
         XWarpPointer(display_, None, xwindow_, 0, 0, 0, 0, centerX, centerY);
     }
 }

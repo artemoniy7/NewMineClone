@@ -483,8 +483,9 @@ int main(int argc, char** argv) {
             }
             const float dayFraction = worldTime / kDayLengthSeconds;
             const float sunAngle = dayFraction * 2.0f * mc::kPi;
-            const mc::Vec3 sunDirection =
-                mc::normalize(mc::Vec3(std::cos(sunAngle), std::sin(sunAngle), 0.18f));
+            // The celestial bodies travel a great circle through the zenith, so
+            // at noon and midnight they sit exactly in the middle of the sky.
+            const mc::Vec3 sunDirection(std::cos(sunAngle), std::sin(sunAngle), 0.0f);
             const float dayFactor = mc::clampf((sunDirection.y + 0.12f) / 0.35f, 0.0f, 1.0f);
             const float nightFactor = 1.0f - dayFactor;
             const mc::Vec3 skyColor =
@@ -617,10 +618,11 @@ int main(int argc, char** argv) {
                                  mc::Vec3(nightFactor * 0.92f, nightFactor * 0.95f, nightFactor));
             }
             if (nightFactor > 0.01f) {
-                // Twinkling stars on the rotating celestial sphere.
+                // Twinkling stars on the rotating celestial sphere. They turn
+                // in the same direction as the sun and the moon.
                 starShader.use();
                 starShader.setMat4("uMvp", projection * view);
-                starShader.setFloat("uSkyAngle", -sunAngle);
+                starShader.setFloat("uSkyAngle", sunAngle);
                 starShader.setFloat("uStarDistance", kStarDistance);
                 starShader.setFloat("uTime", elapsedTime);
                 starShader.setFloat("uNightFactor", nightFactor);
