@@ -22,7 +22,7 @@ namespace mc {
 // the generator is deterministic, so revisited areas come back identical.
 class World {
 public:
-    static constexpr int kViewRadius = 6; // chunks kept in every direction
+    static constexpr int kViewRadius = 8; // chunks kept in every direction
     static constexpr int kSeaLevel = 63;  // Minecraft 1.12.2-style sea level
     static constexpr float kBlockSize = 1.0f;
 

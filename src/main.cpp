@@ -19,6 +19,7 @@
 #include "math.hpp"
 #include "mesh.hpp"
 #include "shader.hpp"
+#include "starfield.hpp"
 #include "texture.hpp"
 #include "window.hpp"
 #include "world.hpp"
@@ -38,8 +39,10 @@ constexpr float kDayLengthSeconds = 120.0f;
 // Sun and moon billboards placed far away in the sky. The vanilla textures
 // keep the disc in the central 8x8 texels of a 32x32 cell, hence the size.
 constexpr float kSkyDistance = 200.0f;
-constexpr float kSunHalfSize = 32.0f;
-constexpr float kMoonHalfSize = 32.0f;
+constexpr float kStarDistance = 250.0f;
+constexpr int kStarCount = 900;
+constexpr float kSunHalfSize = 16.0f;
+constexpr float kMoonHalfSize = 16.0f;
 
 // The fog has to hide the streaming window edge, which is always at least
 // kViewRadius * chunk size away from the camera, and it should not swallow the
@@ -159,6 +162,54 @@ out vec4 FragColor;
 
 void main() {
     FragColor = vec4(texture(uTexture, vUv).rgb * uTint, 1.0);
+}
+)";
+
+// Stars: GL_POINTS on the celestial sphere, additive blending and twinkling.
+const char* kStarVertexSource = R"(
+#version 330 core
+layout(location = 0) in vec3 aPosition; // unit direction on the sphere
+layout(location = 1) in vec3 aColor;
+layout(location = 2) in vec3 aParams;   // x = twinkle phase [0,1), y = point size
+
+uniform mat4 uMvp;
+uniform float uSkyAngle;
+uniform float uStarDistance;
+uniform float uTime;
+uniform float uNightFactor;
+
+out vec3 vColor;
+out float vIntensity;
+
+void main() {
+    float c = cos(uSkyAngle);
+    float s = sin(uSkyAngle);
+    vec3 direction = vec3(aPosition.x * c - aPosition.y * s,
+                          aPosition.x * s + aPosition.y * c,
+                          aPosition.z);
+    gl_Position = uMvp * vec4(direction * uStarDistance, 1.0);
+    gl_PointSize = aParams.y;
+    float twinkle = 0.60 + 0.40 * sin(uTime * 2.6 + aParams.x * 6.2831853);
+    vColor = aColor;
+    vIntensity = twinkle * uNightFactor;
+}
+)";
+
+const char* kStarFragmentSource = R"(
+#version 330 core
+in vec3 vColor;
+in float vIntensity;
+
+out vec4 FragColor;
+
+void main() {
+    vec2 offset = gl_PointCoord - vec2(0.5);
+    float radius = length(offset) * 2.0;
+    if (radius > 1.0) {
+        discard;
+    }
+    float glow = smoothstep(1.0, 0.15, radius);
+    FragColor = vec4(vColor * vIntensity * glow, 1.0);
 }
 )";
 
@@ -299,6 +350,8 @@ int main(int argc, char** argv) {
         const mc::Texture moonTexture("assets/textures/environment/moon_phases.png");
         const mc::ShaderProgram skyShader(kSkyVertexSource, kSkyFragmentSource);
         const mc::Mesh skyQuad = mc::makeUnitQuadMesh();
+        const mc::ShaderProgram starShader(kStarVertexSource, kStarFragmentSource);
+        const mc::Mesh starField = mc::makeStarFieldMesh(kStarCount);
 
         // Block registry + texture atlas: reads every texture the registry uses.
         const mc::BlockLibrary blockLibrary("assets/textures/blocks");
@@ -411,6 +464,7 @@ int main(int argc, char** argv) {
         // Day/night cycle state. The moon phase advances every time the moon
         // finishes its pass under the world (at sunrise).
         float worldTime = initialDayFraction * kDayLengthSeconds;
+        float elapsedTime = 0.0f;
         int moonPhase = 0;
 
         while (window.processEvents()) {
@@ -418,6 +472,7 @@ int main(int argc, char** argv) {
             float dt = std::chrono::duration<float>(frameStart - previousTime).count();
             previousTime = frameStart;
             dt = mc::clampf(dt, 0.0f, 0.05f);
+            elapsedTime += dt;
 
             // Advance the day/night cycle and derive the sky state from the
             // sun elevation: blue day sky fades into the dark night sky.
@@ -560,6 +615,18 @@ int main(int argc, char** argv) {
                                  static_cast<float>(moonColumn) * 0.25f,
                                  moonRow == 0 ? 0.5f : 0.0f, 0.25f, 0.5f,
                                  mc::Vec3(nightFactor * 0.92f, nightFactor * 0.95f, nightFactor));
+            }
+            if (nightFactor > 0.01f) {
+                // Twinkling stars on the rotating celestial sphere.
+                starShader.use();
+                starShader.setMat4("uMvp", projection * view);
+                starShader.setFloat("uSkyAngle", -sunAngle);
+                starShader.setFloat("uStarDistance", kStarDistance);
+                starShader.setFloat("uTime", elapsedTime);
+                starShader.setFloat("uNightFactor", nightFactor);
+                glEnable(GL_PROGRAM_POINT_SIZE);
+                starField.draw();
+                glDisable(GL_PROGRAM_POINT_SIZE);
             }
             glEnable(GL_DEPTH_TEST);
             glDepthMask(GL_TRUE);
