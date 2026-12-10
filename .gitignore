@@ -1,0 +1,5 @@
+build/
+*.ppm
+compile_commands.json
+.vscode/
+.cache/
