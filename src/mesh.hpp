@@ -148,6 +148,18 @@ inline Mesh makeOverlayQuadMesh() {
     return Mesh(vertices, indices);
 }
 
+// Textured unit quad in the XY plane (uv in [0, 1]) for sky billboards.
+inline Mesh makeUnitQuadMesh() {
+    std::vector<Vertex> vertices = {
+        {{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}},
+        {{1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}},
+        {{1.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f}},
+        {{-1.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}},
+    };
+    std::vector<std::uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    return Mesh(vertices, indices);
+}
+
 // Appends the faces of one block that border empty space, plus the optional
 // side overlay quads (e.g. the grass fringe drawn over dirt). isSolid() speaks
 // the same coordinate space as (x, y, z) - grid cells or world blocks.

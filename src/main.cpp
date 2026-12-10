@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -29,7 +30,17 @@ namespace {
 constexpr double kStreamBudgetMs = 3.0;
 constexpr int kMaxStreamStepsPerFrame = 24;
 
-const mc::Vec3 kSkyColor(0.10f, 0.12f, 0.16f);
+// Day / night sky colours (Minecraft-like clear blue) and the day length.
+const mc::Vec3 kDaySkyColor(0.47f, 0.66f, 1.0f);
+const mc::Vec3 kNightSkyColor(0.02f, 0.03f, 0.07f);
+constexpr float kDayLengthSeconds = 120.0f;
+
+// Sun and moon billboards placed far away in the sky. The vanilla textures
+// keep the disc in the central 8x8 texels of a 32x32 cell, hence the size.
+constexpr float kSkyDistance = 200.0f;
+constexpr float kSunHalfSize = 32.0f;
+constexpr float kMoonHalfSize = 32.0f;
+
 // The fog has to hide the streaming window edge, which is always at least
 // kViewRadius * chunk size away from the camera, and it should not swallow the
 // whole loaded radius: near the edge it fades into the sky colour.
@@ -73,6 +84,8 @@ uniform vec3 uLightDir;
 uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform float uAmbient;
+uniform float uDiffuse;
 
 out vec4 FragColor;
 
@@ -80,7 +93,7 @@ void main() {
     vec4 texel = texture(uBlockTextures, vUvLayer);
     vec3 texelRgb = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)];
     float diffuse = max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
-    vec3 color = texelRgb * (0.45 + 0.75 * diffuse);
+    vec3 color = texelRgb * (uAmbient + uDiffuse * diffuse);
     float fog = clamp((vViewDepth - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
     FragColor = vec4(mix(color, uFogColor, fog), texel.a);
 }
@@ -99,6 +112,8 @@ uniform vec3 uLightDir;
 uniform vec3 uFogColor;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform float uAmbient;
+uniform float uDiffuse;
 
 out vec4 FragColor;
 
@@ -109,9 +124,41 @@ void main() {
     }
     vec3 texelRgb = texel.rgb * uLayerTint[int(vUvLayer.z + 0.5)];
     float diffuse = max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);
-    vec3 color = texelRgb * (0.45 + 0.75 * diffuse);
+    vec3 color = texelRgb * (uAmbient + uDiffuse * diffuse);
     float fog = clamp((vViewDepth - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
     FragColor = vec4(mix(color, uFogColor, fog), texel.a * (1.0 - fog));
+}
+)";
+
+// Sky billboards (sun, moon): unlit textured quads with additive blending.
+const char* kSkyVertexSource = R"(
+#version 330 core
+layout(location = 0) in vec3 aPosition;
+layout(location = 2) in vec3 aUvLayer;
+
+uniform mat4 uMvp;
+uniform vec2 uUvOffset;
+uniform vec2 uUvScale;
+
+out vec2 vUv;
+
+void main() {
+    gl_Position = uMvp * vec4(aPosition, 1.0);
+    vUv = uUvOffset + aUvLayer.xy * uUvScale;
+}
+)";
+
+const char* kSkyFragmentSource = R"(
+#version 330 core
+in vec2 vUv;
+
+uniform sampler2D uTexture;
+uniform vec3 uTint;
+
+out vec4 FragColor;
+
+void main() {
+    FragColor = vec4(texture(uTexture, vUv).rgb * uTint, 1.0);
 }
 )";
 
@@ -178,6 +225,7 @@ int main(int argc, char** argv) {
     bool noCull = false;
     bool bench = false;
     bool textureTest = false;
+    float initialDayFraction = 0.15f;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
         if (argument == "--screenshot" && i + 1 < argc) {
@@ -190,6 +238,8 @@ int main(int argc, char** argv) {
             bench = true;
         } else if (argument == "--texture-test") {
             textureTest = true;
+        } else if (argument == "--time" && i + 1 < argc) {
+            initialDayFraction = std::stof(argv[++i]);
         }
     }
 
@@ -243,6 +293,12 @@ int main(int argc, char** argv) {
                         texture.width(), texture.height(), flipOk ? "ok" : "MISMATCH", error);
             return (flipOk && error == 0) ? 0 : 1;
         }
+
+        // Sky textures and the billboard shader (sun + 8-phase moon atlas).
+        const mc::Texture sunTexture("assets/textures/environment/sun.png");
+        const mc::Texture moonTexture("assets/textures/environment/moon_phases.png");
+        const mc::ShaderProgram skyShader(kSkyVertexSource, kSkyFragmentSource);
+        const mc::Mesh skyQuad = mc::makeUnitQuadMesh();
 
         // Block registry + texture atlas: reads every texture the registry uses.
         const mc::BlockLibrary blockLibrary("assets/textures/blocks");
@@ -352,11 +408,32 @@ int main(int argc, char** argv) {
         const auto benchStart = Clock::now();
         int benchWarmupFrames = 30; // skip shader-compile / first-upload frames
 
+        // Day/night cycle state. The moon phase advances every time the moon
+        // finishes its pass under the world (at sunrise).
+        float worldTime = initialDayFraction * kDayLengthSeconds;
+        int moonPhase = 0;
+
         while (window.processEvents()) {
             const auto frameStart = Clock::now();
             float dt = std::chrono::duration<float>(frameStart - previousTime).count();
             previousTime = frameStart;
             dt = mc::clampf(dt, 0.0f, 0.05f);
+
+            // Advance the day/night cycle and derive the sky state from the
+            // sun elevation: blue day sky fades into the dark night sky.
+            worldTime += dt;
+            while (worldTime >= kDayLengthSeconds) {
+                worldTime -= kDayLengthSeconds;
+                moonPhase = (moonPhase + 1) % 8;
+            }
+            const float dayFraction = worldTime / kDayLengthSeconds;
+            const float sunAngle = dayFraction * 2.0f * mc::kPi;
+            const mc::Vec3 sunDirection =
+                mc::normalize(mc::Vec3(std::cos(sunAngle), std::sin(sunAngle), 0.18f));
+            const float dayFactor = mc::clampf((sunDirection.y + 0.12f) / 0.35f, 0.0f, 1.0f);
+            const float nightFactor = 1.0f - dayFactor;
+            const mc::Vec3 skyColor =
+                kNightSkyColor + (kDaySkyColor - kNightSkyColor) * dayFactor;
 
             double mouseX = 0.0;
             double mouseY = 0.0;
@@ -434,7 +511,7 @@ int main(int argc, char** argv) {
             }
             glViewport(0, 0, width, height);
 
-            glClearColor(kSkyColor.x, kSkyColor.y, kSkyColor.z, 1.0f);
+            glClearColor(skyColor.x, skyColor.y, skyColor.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             const mc::Mat4 projection =
@@ -443,10 +520,58 @@ int main(int argc, char** argv) {
                                       400.0f);
             const mc::Mat4 view = camera.view();
 
+            // Sun and moon: additive billboards far away, no depth interaction.
+            // They are drawn before the world, so terrain naturally covers them.
+            const mc::Vec3 cameraForward = camera.forward();
+            const mc::Vec3 cameraRight =
+                mc::normalize(mc::cross(cameraForward, mc::Vec3(0.0f, 1.0f, 0.0f)));
+            const mc::Vec3 cameraUp = mc::cross(cameraRight, cameraForward);
+
+            const auto drawSkyBillboard = [&](const mc::Texture& texture,
+                                              const mc::Vec3& direction, float halfSize,
+                                              float uvOffsetX, float uvOffsetY, float uvScaleX,
+                                              float uvScaleY, const mc::Vec3& tint) {
+                const mc::Vec3 center = camera.position() + direction * kSkyDistance;
+                const mc::Mat4 model = mc::Mat4::basis(cameraRight * halfSize,
+                                                       cameraUp * halfSize, direction, center);
+                skyShader.setMat4("uMvp", projection * view * model);
+                skyShader.setVec2("uUvOffset", uvOffsetX, uvOffsetY);
+                skyShader.setVec2("uUvScale", uvScaleX, uvScaleY);
+                skyShader.setVec3("uTint", tint);
+                texture.bind(0);
+                skyShader.setInt("uTexture", 0);
+                skyQuad.draw();
+            };
+
+            skyShader.use();
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE); // additive: the black texture background vanishes
+            glDepthMask(GL_FALSE);
+            glDisable(GL_DEPTH_TEST);
+            if (dayFactor > 0.01f) {
+                drawSkyBillboard(sunTexture, sunDirection, kSunHalfSize, 0.0f, 0.0f, 1.0f, 1.0f,
+                                 mc::Vec3(dayFactor, dayFactor, dayFactor));
+            }
+            if (nightFactor > 0.01f) {
+                // 4x2 atlas: column = phase % 4, row = phase / 4 (V is flipped).
+                const int moonColumn = moonPhase % 4;
+                const int moonRow = moonPhase / 4;
+                drawSkyBillboard(moonTexture, -sunDirection, kMoonHalfSize,
+                                 static_cast<float>(moonColumn) * 0.25f,
+                                 moonRow == 0 ? 0.5f : 0.0f, 0.25f, 0.5f,
+                                 mc::Vec3(nightFactor * 0.92f, nightFactor * 0.95f, nightFactor));
+            }
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+
             // Frustum culling: chunks outside the camera view are not drawn.
             const mc::Mat4 viewProjection = projection * view;
             const mc::Frustum frustum(viewProjection);
             const mc::Vec3 lightDirection(0.4f, 1.0f, 0.6f);
+            // Ambient/diffuse shrink at night: moonlight is much dimmer.
+            const float ambient = 0.12f + 0.33f * dayFactor;
+            const float diffuseLight = 0.20f + 0.55f * dayFactor;
 
             blockLibrary.bind(0);
             blockShader.use();
@@ -456,9 +581,11 @@ int main(int argc, char** argv) {
             blockShader.setMat4("uView", view);
             blockShader.setMat4("uMvp", viewProjection);
             blockShader.setVec3("uLightDir", lightDirection);
-            blockShader.setVec3("uFogColor", kSkyColor);
+            blockShader.setVec3("uFogColor", skyColor);
             blockShader.setFloat("uFogStart", kFogStart);
             blockShader.setFloat("uFogEnd", kFogEnd);
+            blockShader.setFloat("uAmbient", ambient);
+            blockShader.setFloat("uDiffuse", diffuseLight);
             const int drawnChunks = noCull ? world.draw() : world.draw(frustum);
 
             // Second pass: alpha-blended overlays (grass fringe over dirt sides).
@@ -469,9 +596,11 @@ int main(int argc, char** argv) {
             blockOverlayShader.setMat4("uView", view);
             blockOverlayShader.setMat4("uMvp", viewProjection);
             blockOverlayShader.setVec3("uLightDir", lightDirection);
-            blockOverlayShader.setVec3("uFogColor", kSkyColor);
+            blockOverlayShader.setVec3("uFogColor", skyColor);
             blockOverlayShader.setFloat("uFogStart", kFogStart);
             blockOverlayShader.setFloat("uFogEnd", kFogEnd);
+            blockOverlayShader.setFloat("uAmbient", ambient);
+            blockOverlayShader.setFloat("uDiffuse", diffuseLight);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthFunc(GL_LEQUAL);

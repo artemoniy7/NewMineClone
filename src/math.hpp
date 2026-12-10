@@ -96,6 +96,17 @@ struct Mat4 {
         result.m[3] = 0.0f; result.m[7] = 0.0f; result.m[11] = 0.0f; result.m[15] = 1.0f;
         return result;
     }
+
+    // Builds a matrix from three basis vectors and an origin (column-major).
+    static Mat4 basis(Vec3 xAxis, Vec3 yAxis, Vec3 zAxis, Vec3 origin) {
+        Mat4 result;
+        result.m[0] = xAxis.x;  result.m[1] = xAxis.y;  result.m[2] = xAxis.z;  result.m[3] = 0.0f;
+        result.m[4] = yAxis.x;  result.m[5] = yAxis.y;  result.m[6] = yAxis.z;  result.m[7] = 0.0f;
+        result.m[8] = zAxis.x;  result.m[9] = zAxis.y;  result.m[10] = zAxis.z; result.m[11] = 0.0f;
+        result.m[12] = origin.x; result.m[13] = origin.y; result.m[14] = origin.z;
+        result.m[15] = 1.0f;
+        return result;
+    }
 };
 
 inline Mat4 operator*(const Mat4& a, const Mat4& b) {
