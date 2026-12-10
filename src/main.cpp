@@ -105,12 +105,15 @@ out vec4 FragColor;
 
 // 3x3 PCF with manual comparison against the raw depth map.
 float shadowFactor(vec3 worldPos, vec3 normal) {
-    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.08, 1.0);
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.02, 1.0);
     vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = 0.0012;
+    // Slope-scaled depth bias: tiny on lit-facing surfaces (no peter-panning),
+    // a bit larger at grazing angles where acne would appear.
+    float ndotl = max(dot(normal, normalize(uLightDir)), 0.0);
+    float bias = 0.00010 + 0.00030 * (1.0 - ndotl);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
@@ -156,12 +159,14 @@ uniform float uFogEnd;
 out vec4 FragColor;
 
 float shadowFactor(vec3 worldPos, vec3 normal) {
-    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.08, 1.0);
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.02, 1.0);
     vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = 0.0012;
+    // Slope-scaled bias, same as in the base pass.
+    float ndotl = max(dot(normal, normalize(uLightDir)), 0.0);
+    float bias = 0.00010 + 0.00030 * (1.0 - ndotl);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
