@@ -105,15 +105,15 @@ out vec4 FragColor;
 
 // 3x3 PCF with manual comparison against the raw depth map.
 float shadowFactor(vec3 worldPos, vec3 normal) {
-    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.02, 1.0);
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.01, 1.0);
     vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
         return 1.0;
     }
-    // Slope-scaled depth bias: tiny on lit-facing surfaces (no peter-panning),
-    // a bit larger at grazing angles where acne would appear.
+    // Acne is handled by the polygon offset in the shadow pass, so only a tiny
+    // receiver bias is needed here: the contact gap stays within ~1-4 cm.
     float ndotl = max(dot(normal, normalize(uLightDir)), 0.0);
-    float bias = 0.00010 + 0.00030 * (1.0 - ndotl);
+    float bias = 0.00002 + 0.00010 * (1.0 - ndotl);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
@@ -159,14 +159,14 @@ uniform float uFogEnd;
 out vec4 FragColor;
 
 float shadowFactor(vec3 worldPos, vec3 normal) {
-    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.02, 1.0);
+    vec4 lightClip = uLightVp * vec4(worldPos + normal * 0.01, 1.0);
     vec3 proj = lightClip.xyz / lightClip.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
         return 1.0;
     }
-    // Slope-scaled bias, same as in the base pass.
+    // Same tiny receiver bias as the base pass.
     float ndotl = max(dot(normal, normalize(uLightDir)), 0.0);
-    float bias = 0.00010 + 0.00030 * (1.0 - ndotl);
+    float bias = 0.00002 + 0.00010 * (1.0 - ndotl);
     float lit = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
@@ -738,12 +738,28 @@ int main(int argc, char** argv) {
                                            mc::Vec3(0.05f, 0.06f, 0.10f)) *
                                               dayFactor;
 
-            // Orthographic shadow camera centred on the player.
-            const mc::Vec3 shadowCenter = camera.position();
-            const mc::Vec3 shadowEye = shadowCenter + lightDir * kShadowLightDistance;
+            // Orthographic shadow camera centred on the player, snapped to whole
+            // shadow texels in light space: the depth grid then stays fixed in
+            // the world instead of sliding under the camera (no trembling).
             const mc::Vec3 shadowUp = std::abs(lightDir.y) > 0.99f
                                           ? mc::Vec3(1.0f, 0.0f, 0.0f)
                                           : mc::Vec3(0.0f, 1.0f, 0.0f);
+            const mc::Vec3 lightForward = -lightDir; // eye -> centre
+            const mc::Vec3 lightRight = mc::normalize(mc::cross(lightForward, shadowUp));
+            const mc::Vec3 lightUp = mc::cross(lightRight, lightForward);
+            const float texelWorld =
+                (2.0f * kShadowRange) / static_cast<float>(mc::ShadowMap::kSize);
+
+            mc::Vec3 shadowCenter = camera.position();
+            const float centerRight = mc::dot(shadowCenter, lightRight);
+            const float centerUp = mc::dot(shadowCenter, lightUp);
+            shadowCenter = shadowCenter + lightRight * (std::round(centerRight / texelWorld) *
+                                                            texelWorld -
+                                                        centerRight) +
+                           lightUp *
+                               (std::round(centerUp / texelWorld) * texelWorld - centerUp);
+
+            const mc::Vec3 shadowEye = shadowCenter + lightDir * kShadowLightDistance;
             const mc::Mat4 lightView = mc::Mat4::lookAt(shadowEye, shadowCenter, shadowUp);
             const mc::Mat4 lightProjection = mc::Mat4::orthographic(
                 -kShadowRange, kShadowRange, -kShadowRange, kShadowRange, 1.0f,
@@ -765,6 +781,11 @@ int main(int argc, char** argv) {
                 shadowMap.begin();
                 depthShader.use();
                 depthShader.setMat4("uMvp", lightVp);
+                // Acne control lives on the caster side: polygon offset pushes
+                // the recorded depth away from the light, so the receiver bias
+                // in the shaders can stay tiny (no peter-panning gap).
+                glEnable(GL_POLYGON_OFFSET_FILL);
+                glPolygonOffset(2.0f, 4.0f);
                 glCullFace(GL_FRONT);
                 if (noCull) {
                     world.drawShadow();
@@ -773,6 +794,7 @@ int main(int argc, char** argv) {
                     world.drawShadow(lightFrustum);
                 }
                 glCullFace(GL_BACK);
+                glDisable(GL_POLYGON_OFFSET_FILL);
                 shadowMap.end();
                 glViewport(0, 0, width, height);
             }
